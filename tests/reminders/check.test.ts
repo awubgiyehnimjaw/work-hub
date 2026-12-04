@@ -537,6 +537,59 @@ test("maybeSendMorningDigest still fires later the same day if the 9am tick was 
   expect(await maybeSendMorningDigest(new Date("2026-01-01T05:00:00Z"))).toEqual({ sent: true });
 });
 
+test("maybeSendMorningDigest includes videos due today, tomorrow, and overdue, but not one due in 3 days", async () => {
+  const windowNow = new Date("2026-01-01T01:00:00Z"); // 9am SGT, 2026-01-01
+  fetchPostingScheduleCsvMock.mockResolvedValue(
+    [
+      "Client,Video,Edit By,Post Date,Notes,Posted",
+      "That Place,Due today,30 Dec 2025,1 Jan 2026,,",
+      "That Place,Due tomorrow,30 Dec 2025,2 Jan 2026,,",
+      "That Place,Overdue one,28 Dec 2025,29 Dec 2025,,",
+      "That Place,Too far out,2 Jan 2026,4 Jan 2026,,",
+    ].join("\n"),
+  );
+  const result = await maybeSendMorningDigest(windowNow);
+  expect(result).toEqual({ sent: true });
+  const [, body] = sendMessageMock.mock.calls[0];
+  expect(body).toContain("Due today");
+  expect(body).toContain("Due tomorrow");
+  expect(body).toContain("Overdue one");
+  expect(body).not.toContain("Too far out");
+});
+
+test("maybeSendMorningDigest excludes a video already marked done via the Done button", async () => {
+  const windowNow = new Date("2026-01-01T01:00:00Z");
+  fetchPostingScheduleCsvMock.mockResolvedValue(
+    ["Client,Video,Edit By,Post Date,Notes,Posted", "That Place,Done video,30 Dec 2025,1 Jan 2026,,"].join("\n"),
+  );
+  await db.insert(postingScheduleCompletions).values({
+    entryKey: entryKey({ client: "That Place", video: "Done video", postDate: "2026-01-01" }),
+  });
+  const result = await maybeSendMorningDigest(windowNow);
+  expect(result).toEqual({ sent: false });
+  expect(sendMessageMock).not.toHaveBeenCalled();
+});
+
+test("maybeSendMorningDigest still sends when there's a video to post but no to-dos", async () => {
+  const windowNow = new Date("2026-01-01T01:00:00Z");
+  fetchPostingScheduleCsvMock.mockResolvedValue(
+    ["Client,Video,Edit By,Post Date,Notes,Posted", "That Place,Solo video,30 Dec 2025,1 Jan 2026,,"].join("\n"),
+  );
+  const result = await maybeSendMorningDigest(windowNow);
+  expect(result).toEqual({ sent: true });
+  const [, body] = sendMessageMock.mock.calls[0];
+  expect(body).toContain("Solo video");
+});
+
+test("maybeSendMorningDigest still sends the to-do list when the posting-schedule fetch fails", async () => {
+  await db.insert(tasks).values({ type: "todo", title: "x", status: "active", dueAt: null });
+  fetchPostingScheduleCsvMock.mockRejectedValue(new Error("network error"));
+  const result = await maybeSendMorningDigest(new Date("2026-01-01T01:00:00Z"));
+  expect(result).toEqual({ sent: true });
+  const [, body] = sendMessageMock.mock.calls[0];
+  expect(body).toContain("x");
+});
+
 test("maybeSendMorningDigest does not mark the day checked if the send fails, so the next tick retries", async () => {
   // Final-review Important: the guard was previously written before
   // sendMessage, so a failed send (network error, Telegram 429/5xx, an

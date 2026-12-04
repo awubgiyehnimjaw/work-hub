@@ -13,6 +13,7 @@ import {
   filterDueSoon,
   parsePostingScheduleCsv,
   sgtDateKey,
+  type PostingScheduleEntry,
 } from "@/lib/posting-schedule/sheet";
 
 const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
@@ -276,6 +277,14 @@ function describeDueDate(postDateKey: string, todayKey: string): string {
   return `in ${diffDays} days`;
 }
 
+/** Fetches/parses the posting schedule and returns entries due within `windowDays` (default: `filterDueSoon`'s own 3-day window), minus anything already marked done via the app's "Done" button. Throws on a fetch/parse failure — callers decide how to handle that. */
+async function fetchDueSoonEntries(now: Date, windowDays?: number): Promise<PostingScheduleEntry[]> {
+  const csv = await fetchPostingScheduleCsv();
+  const dueSoon = filterDueSoon(parsePostingScheduleCsv(csv), now, windowDays);
+  const completions = await db.select().from(postingScheduleCompletions);
+  return filterByNotCompleted(dueSoon, new Set(completions.map((row) => row.entryKey)));
+}
+
 /**
  * Sends a "what's due to post soon" push once a day, in the 09:00 SGT
  * window, listing every posting-schedule entry due within the next 3
@@ -303,15 +312,11 @@ export async function maybeSendPostingScheduleDigest(now: Date): Promise<{ sent:
 
   let dueSoon;
   try {
-    const csv = await fetchPostingScheduleCsv();
-    dueSoon = filterDueSoon(parsePostingScheduleCsv(csv), now);
+    dueSoon = await fetchDueSoonEntries(now);
   } catch (error) {
     console.error("maybeSendPostingScheduleDigest: failed to fetch/parse the posting schedule", error);
     return { sent: false };
   }
-
-  const completions = await db.select().from(postingScheduleCompletions);
-  dueSoon = filterByNotCompleted(dueSoon, new Set(completions.map((row) => row.entryKey)));
 
   await db.update(syncState).set({ postingScheduleCheckedAt: now }).where(eq(syncState.id, state.id));
 
@@ -392,9 +397,14 @@ function dueLine(task: { title: string; dueAt: Date | null }): string {
  * Sends a "here's today" Telegram digest once a day, in the same 9am SGT
  * window `maybeSendPostingScheduleDigest` already checks
  * (`POSTING_SCHEDULE_CHECK_HOUR_UTC`) — overdue, due-today, and undated
- * active to-dos. Silent (but still marks the day checked) when all three
- * are empty, same "set it whether or not anything was sent" pattern as
- * `postingScheduleCheckedAt`.
+ * active to-dos, plus videos due to post today, tomorrow, or overdue
+ * (a tighter window than `maybeSendPostingScheduleDigest`'s own 3-day
+ * push, and a separate message/channel, per Callum's own request). A
+ * posting-schedule fetch failure only drops the videos section — the
+ * to-do list still sends, unlike `maybeSendPostingScheduleDigest` where
+ * the schedule is the whole payload. Silent (but still marks the day
+ * checked) when everything is empty, same "set it whether or not
+ * anything was sent" pattern as `postingScheduleCheckedAt`.
  */
 export async function maybeSendMorningDigest(now: Date): Promise<{ sent: boolean }> {
   if (!isInPostingScheduleWindow(now)) {
@@ -421,15 +431,25 @@ export async function maybeSendMorningDigest(now: Date): Promise<{ sent: boolean
     db.select().from(tasks).where(and(base, isNull(tasks.dueAt))),
   ]);
 
-  if (overdue.length === 0 && dueToday.length === 0 && undated.length === 0) {
+  let videos: PostingScheduleEntry[] = [];
+  try {
+    videos = await fetchDueSoonEntries(now, 1);
+  } catch (error) {
+    console.error("maybeSendMorningDigest: failed to fetch/parse the posting schedule, sending to-dos only", error);
+  }
+
+  if (overdue.length === 0 && dueToday.length === 0 && undated.length === 0 && videos.length === 0) {
     await db.update(syncState).set({ morningDigestSentAt: now }).where(eq(syncState.id, state.id));
     return { sent: false };
   }
 
+  const todayKey = sgtDateKey(now);
   const lines = [
     ...overdue.map((task) => `Overdue: ${dueLine(task)}`),
     ...dueToday.map((task) => `Due today: ${dueLine(task)}`),
     ...undated.map((task) => `No date: ${task.title}`),
+    ...(videos.length > 0 ? ["", "Videos to post:"] : []),
+    ...videos.map((entry) => `${entry.client} — ${entry.video} (${describeDueDate(entry.postDate!, todayKey)})`),
   ];
   // The guard is written only after a successful send (final-review
   // Important: writing it before sendMessage meant a failed send — a

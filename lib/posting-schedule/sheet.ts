@@ -122,9 +122,9 @@ const DUE_SOON_WINDOW_DAYS = 3;
  * that only happens once it's marked DONE/HOLD in the sheet or completed
  * via `filterByNotCompleted` (Callum's "Done" button in the app).
  */
-function isDueSoon(postDateKey: string, todayKey: string): boolean {
+function isDueSoon(postDateKey: string, todayKey: string, windowDays: number): boolean {
   const diffDays = (dateKeyToUtcMs(postDateKey) - dateKeyToUtcMs(todayKey)) / DAY_MS;
-  return diffDays <= DUE_SOON_WINDOW_DAYS;
+  return diffDays <= windowDays;
 }
 
 const SKIPPED_NOTES = new Set(["done", "hold"]);
@@ -135,7 +135,11 @@ const SKIPPED_NOTES = new Set(["done", "hold"]);
  * until explicitly completed — excluding anything already marked "DONE"
  * or put on "HOLD" in the sheet's Notes column.
  */
-export function filterDueSoon(entries: PostingScheduleEntry[], now: Date): PostingScheduleEntry[] {
+export function filterDueSoon(
+  entries: PostingScheduleEntry[],
+  now: Date,
+  windowDays: number = DUE_SOON_WINDOW_DAYS,
+): PostingScheduleEntry[] {
   const todayKey = sgtDateKey(now);
   return entries.filter((entry) => {
     if (!entry.postDate) {
@@ -144,7 +148,7 @@ export function filterDueSoon(entries: PostingScheduleEntry[], now: Date): Posti
     if (entry.notes && SKIPPED_NOTES.has(entry.notes.toLowerCase())) {
       return false;
     }
-    return isDueSoon(entry.postDate, todayKey);
+    return isDueSoon(entry.postDate, todayKey, windowDays);
   });
 }
 

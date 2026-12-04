@@ -104,6 +104,21 @@ test("filterDueSoon excludes an entry marked HOLD (case-insensitive) even if the
   expect(result).toHaveLength(0);
 });
 
+test("filterDueSoon with windowDays=1 includes an entry due tomorrow", () => {
+  const result = filterDueSoon([entry({ postDate: "2026-10-17" })], NOW, 1);
+  expect(result).toHaveLength(1);
+});
+
+test("filterDueSoon with windowDays=1 excludes an entry due in 2 days", () => {
+  const result = filterDueSoon([entry({ postDate: "2026-10-18" })], NOW, 1);
+  expect(result).toHaveLength(0);
+});
+
+test("filterDueSoon with windowDays=1 still includes an overdue entry", () => {
+  const result = filterDueSoon([entry({ postDate: "2026-10-15" })], NOW, 1);
+  expect(result).toHaveLength(1);
+});
+
 test("filterDueSoon includes an entry with unrelated notes text", () => {
   const result = filterDueSoon([entry({ postDate: "2026-10-16", notes: "needs thumbnail" })], NOW);
   expect(result).toHaveLength(1);
